@@ -1,31 +1,49 @@
 #!/bin/bash
-# Install grammar-check + translation hook for Claude Code
-# Usage: bash install-grammar-check.sh
-# Works on any Mac/Linux machine with Claude Code installed.
-# Idempotent — safe to run multiple times.
+# Install grammar-check + translation hook for Claude Code, Cursor, and opencode.
+# Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|all]
+# Works on any Mac/Linux machine. Idempotent — safe to run multiple times.
 
 set -e
 
-SCRIPTS_DIR="$HOME/.claude/scripts"
-SETTINGS_FILE="$HOME/.claude/settings.json"
-HOOK_SCRIPT="$SCRIPTS_DIR/grammar-check.sh"
+TARGET="all"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target=*) TARGET="${1#*=}" ;;
+        --target)   shift; TARGET="$1" ;;
+        *) echo "Unknown option: $1 (use --target claude|cursor|opencode|all)" >&2; exit 1 ;;
+    esac
+    shift
+done
 
-echo "==> Creating scripts directory..."
-mkdir -p "$SCRIPTS_DIR"
+case "$TARGET" in
+    claude|cursor|opencode|all) ;;
+    *) echo "Invalid --target '$TARGET' (use claude|cursor|opencode|all)" >&2; exit 1 ;;
+esac
 
-echo "==> Writing grammar-check.sh..."
-cat > "$HOOK_SCRIPT" << 'SCRIPT'
+has_target() { [ "$TARGET" = "all" ] || [[ "$TARGET" == *"$1"* ]]; }
+
+# ----------------------------------------------------------------------
+# Shared detection core — one script, three output modes:
+#   (default)  JSON stdin  -> raw instruction block   (Claude Code hook)
+#   --json     JSON stdin  -> Cursor dialect {"additional_context": ...}
+#   --text     raw text    -> raw instruction block (opencode plugin)
+# ----------------------------------------------------------------------
+write_core_script() {
+    local DEST="$1"
+    mkdir -p "$(dirname "$DEST")"
+    cat > "$DEST" << 'SCRIPT'
 #!/bin/bash
-# Grammar check + translation suggestion hook for Claude Code UserPromptSubmit.
+# Grammar check + translation suggestion hook.
 # Disable temporarily by exporting GRAMMAR_CHECK_DISABLED=1.
+# Modes: (default) Claude hook | --json Cursor hook | --text raw prompt input
 
 [ "${GRAMMAR_CHECK_DISABLED}" = "1" ] && exit 0
 
+MODE="${1:-}"
 INPUT=$(cat)
 
-# Extract .prompt from JSON payload; fall back to raw stdin if jq unavailable or no field.
 PROMPT=""
-if command -v jq >/dev/null 2>&1; then
+if [ "$MODE" != "--text" ] && command -v jq >/dev/null 2>&1; then
     PROMPT=$(printf '%s' "$INPUT" | jq -r '.prompt // .user_input // .message // empty' 2>/dev/null)
 fi
 [ -z "$PROMPT" ] && PROMPT="$INPUT"
@@ -55,70 +73,184 @@ ENG=$(printf '%s\n' "$WORDS" | grep -cE "^($ENGLISH_WORDS)\$")
 RATIO=$((ENG * 100 / TOTAL))
 
 # Threshold 30% — typical English text has 30%+ stopwords; lower means non-English or code-heavy
+# Note: assigned as plain strings (not captured heredocs) for bash 3.2 compatibility.
 if [ "$RATIO" -ge 30 ]; then
-    cat <<'EOF'
-[Grammar Check Active]
+    BLOCK="[Grammar Check Active]
 The user's prompt above is written in English. First, answer the user's question fully and naturally. Then check THE USER'S PROMPT (their input message above) for grammar mistakes:
-- If the prompt has grammar mistakes, append as the final line: "Grammar suggestion: [corrected version of the user's prompt]"
+- If the prompt has grammar mistakes, append as the final line: \"Grammar suggestion: [corrected version of the user's prompt]\"
 - If the prompt's grammar is already correct, do NOT append anything — end the response normally.
-This grammar note (when present) must be the final line of the response, after all other content.
-EOF
+This grammar note (when present) must be the final line of the response, after all other content."
 else
-    cat <<'EOF'
-[Translation Suggestion Active]
-The user's prompt above is written in a non-English language. First, answer the user normally in their original language. Then, as the final line of your response, append the English translation of THE USER'S PROMPT (translate their input message above — NOT your own answer): "English translation of your prompt: [English translation of the user's message above]"
-This translation line must be the final line of the response, after all other content.
-EOF
+    BLOCK="[Translation Suggestion Active]
+The user's prompt above is written in a non-English language. First, answer the user normally in their original language. Then, as the final line of your response, append the English translation of THE USER'S PROMPT (translate their input message above — NOT your own answer): \"English translation of your prompt: [English translation of the user's message above]\"
+This translation line must be the final line of the response, after all other content."
+fi
+
+if [ "$MODE" = "--json" ]; then
+    # Cursor beforeSubmitPrompt dialect: top-level additional_context
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$BLOCK" | jq -Rs '{additional_context: .}'
+    else
+        printf '{"additional_context": "%s"}\n' "$(printf '%s' "$BLOCK" | sed 's/"/\\"/g' | tr '\n' ' ')"
+    fi
+else
+    printf '%s\n' "$BLOCK"
 fi
 SCRIPT
+    chmod +x "$DEST"
+}
 
-chmod +x "$HOOK_SCRIPT"
-echo "    Done: $HOOK_SCRIPT"
+require_jq_warn() {
+    if ! command -v jq &> /dev/null; then
+        echo ""
+        echo "WARNING: jq is not installed. Cannot auto-update $1."
+        echo "Install jq (brew install jq / apt install jq) and re-run, or add the entry manually."
+        return 1
+    fi
+    return 0
+}
 
-echo "==> Updating settings.json..."
+# ----------------------------------------------------------------------
+# Claude Code
+# ----------------------------------------------------------------------
+install_claude() {
+    local SCRIPTS_DIR="$HOME/.claude/scripts"
+    local SETTINGS_FILE="$HOME/.claude/settings.json"
 
-# Create settings.json if it doesn't exist
-if [ ! -f "$SETTINGS_FILE" ]; then
-    echo '{}' > "$SETTINGS_FILE"
-fi
+    echo "==> [claude] Writing grammar-check.sh..."
+    write_core_script "$SCRIPTS_DIR/grammar-check.sh"
+    echo "    Done: $SCRIPTS_DIR/grammar-check.sh"
 
-# Check if jq is available
-if ! command -v jq &> /dev/null; then
+    echo "==> [claude] Updating settings.json..."
+    if [ ! -f "$SETTINGS_FILE" ]; then
+        echo '{}' > "$SETTINGS_FILE"
+    fi
+
+    if ! require_jq_warn "$SETTINGS_FILE"; then
+        echo "Manually add this to ~/.claude/settings.json under hooks.UserPromptSubmit[0].hooks:"
+        echo '  {"type":"command","command":"~/.claude/scripts/grammar-check.sh","timeout":5}'
+        return 0
+    fi
+
+    HOOK_ENTRY='{"type":"command","command":"~/.claude/scripts/grammar-check.sh","timeout":5}'
+
+    if jq -e '.hooks.UserPromptSubmit[0].hooks[]? | select(.command | contains("grammar-check"))' "$SETTINGS_FILE" > /dev/null 2>&1; then
+        echo "    Hook already exists, skipping."
+    else
+        UPDATED=$(jq --argjson hook "$HOOK_ENTRY" '
+            if .hooks.UserPromptSubmit then
+                .hooks.UserPromptSubmit[0].hooks += [$hook]
+            else
+                .hooks = (.hooks // {}) | .hooks.UserPromptSubmit = [{"hooks": [$hook]}]
+            end
+        ' "$SETTINGS_FILE")
+
+        echo "$UPDATED" > "$SETTINGS_FILE"
+        echo "    Hook added to settings.json."
+    fi
+}
+
+# ----------------------------------------------------------------------
+# Cursor
+# ----------------------------------------------------------------------
+install_cursor() {
+    local HOOKS_DIR="$HOME/.cursor/hooks"
+    local HOOKS_FILE="$HOME/.cursor/hooks.json"
+
+    echo "==> [cursor] Writing grammar-check.sh..."
+    write_core_script "$HOOKS_DIR/grammar-check.sh"
+    echo "    Done: $HOOKS_DIR/grammar-check.sh"
+
+    echo "==> [cursor] Updating hooks.json..."
+    if [ ! -f "$HOOKS_FILE" ]; then
+        mkdir -p "$HOME/.cursor"
+        echo '{"version":1,"hooks":{}}' > "$HOOKS_FILE"
+    fi
+
+    if ! require_jq_warn "$HOOKS_FILE"; then
+        echo "Manually add this to ~/.cursor/hooks.json under hooks.beforeSubmitPrompt:"
+        echo "  {\"command\": \"$HOOKS_DIR/grammar-check.sh --json\"}"
+        return 0
+    fi
+
+    if jq -e '.hooks.beforeSubmitPrompt[]? | select((.command // "") | contains("grammar-check"))' "$HOOKS_FILE" > /dev/null 2>&1; then
+        echo "    Hook already exists, skipping."
+    else
+        UPDATED=$(jq --arg cmd "$HOOKS_DIR/grammar-check.sh --json" '
+            .hooks.beforeSubmitPrompt = ((.hooks.beforeSubmitPrompt // []) + [{"command": $cmd}])
+        ' "$HOOKS_FILE")
+        echo "$UPDATED" > "$HOOKS_FILE"
+        echo "    Hook added to hooks.json (beforeSubmitPrompt)."
+    fi
+
     echo ""
-    echo "WARNING: jq is not installed. Cannot auto-update settings.json."
-    echo "Install jq (brew install jq / apt install jq) and re-run, OR"
-    echo "manually add this to ~/.claude/settings.json under hooks.UserPromptSubmit[0].hooks:"
-    echo ""
-    echo '  {'
-    echo '    "type": "command",'
-    echo '    "command": "~/.claude/scripts/grammar-check.sh",'
-    echo '    "timeout": 5'
-    echo '  }'
-    echo ""
-    exit 0
-fi
+    echo "Note: Cursor's beforeSubmitPrompt can inject context but cannot force the"
+    echo "suggestion to be the literal last line of the reply. Behavior is best-effort."
+}
 
-HOOK_ENTRY='{"type":"command","command":"~/.claude/scripts/grammar-check.sh","timeout":5}'
+# ----------------------------------------------------------------------
+# opencode
+# ----------------------------------------------------------------------
+install_opencode() {
+    local OC_DIR="$HOME/.config/opencode"
 
-# Check if hook already exists
-if jq -e '.hooks.UserPromptSubmit[0].hooks[]? | select(.command | contains("grammar-check"))' "$SETTINGS_FILE" > /dev/null 2>&1; then
-    echo "    Hook already exists, skipping."
-else
-    # Add hook to existing UserPromptSubmit array, or create the structure
-    UPDATED=$(jq --argjson hook "$HOOK_ENTRY" '
-        if .hooks.UserPromptSubmit then
-            .hooks.UserPromptSubmit[0].hooks += [$hook]
-        else
-            .hooks = (.hooks // {}) | .hooks.UserPromptSubmit = [{"hooks": [$hook]}]
-        end
-    ' "$SETTINGS_FILE")
+    echo "==> [opencode] Writing grammar-check.sh..."
+    write_core_script "$OC_DIR/scripts/grammar-check.sh"
+    echo "    Done: $OC_DIR/scripts/grammar-check.sh"
 
-    echo "$UPDATED" > "$SETTINGS_FILE"
-    echo "    Hook added to settings.json."
-fi
+    echo "==> [opencode] Writing plugins/grammar-check.js..."
+    mkdir -p "$OC_DIR/plugins"
+    cat > "$OC_DIR/plugins/grammar-check.js" << PLUGIN_EOF
+// Grammar check + translation plugin for opencode.
+// Disable temporarily by exporting GRAMMAR_CHECK_DISABLED=1.
+const SCRIPT = \`\${process.env.HOME}/.config/opencode/scripts/grammar-check.sh\`
 
-echo ""
-echo "==> Done! Grammar check + translation hook is now active."
-echo "    Restart Claude Code (or open /hooks) to apply."
-echo ""
-echo "Tip: temporarily disable with: export GRAMMAR_CHECK_DISABLED=1"
+export const GrammarCheckPlugin = async () => {
+  return {
+    "chat.message": async (input, output) => {
+      if (process.env.GRAMMAR_CHECK_DISABLED === "1") return
+      try {
+        const text = output.parts
+          .filter((p) => p.type === "text")
+          .map((p) => p.text ?? "")
+          .join("\n")
+          .trim()
+        if (!text || text.length < 10 || text.startsWith("/")) return
+        const proc = Bun.spawn(["bash", SCRIPT, "--text"], {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+        })
+        proc.stdin.write(text)
+        proc.stdin.end()
+        const out = await new Response(proc.stdout).text()
+        await proc.exited
+        if (out.trim()) {
+          output.parts.push({ type: "text", text: "\n" + out.trim() })
+        }
+      } catch {
+        // never break the chat flow on hook failure
+      }
+    },
+  }
+}
+PLUGIN_EOF
+    echo "    Done: $OC_DIR/plugins/grammar-check.js"
+}
+
+# ----------------------------------------------------------------------
+echo "==> Installing grammar-check (target: $TARGET)"
+# ----------------------------------------------------------------------
+
+has_target claude   && install_claude
+has_target cursor   && install_cursor
+has_target opencode && install_opencode
+
+cat <<'EOF_DONE'
+
+==> Done! Grammar check + translation hook installed.
+
+Restart the tool(s) to apply.
+Tip: temporarily disable with: export GRAMMAR_CHECK_DISABLED=1
+Tune the English-detection threshold by editing RATIO in each installed grammar-check.sh.
+EOF_DONE

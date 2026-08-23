@@ -41,6 +41,8 @@ From the repository root:
 bash grammar-check/install-grammar-check.sh
 ```
 
+Add `--target claude|cursor|opencode|all` to limit installation (default `all`). On opencode it installs a `chat.message` plugin; on Cursor a `beforeSubmitPrompt` hook that injects context only (suggestion-line placement is best-effort).
+
 ### Option 2 — Copy to a fresh machine
 
 1. Copy `install-grammar-check.sh` to the new machine (USB, cloud sync, scp, etc.).
