@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install grammar-check + translation hook for Claude Code, Cursor, and opencode.
-# Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|all]
+# Install grammar-check + translation hook for Claude Code, Cursor, opencode, and Antigravity.
+# Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|antigravity|all]
 # Works on any Mac/Linux machine. Idempotent — safe to run multiple times.
 
 set -e
@@ -9,24 +9,50 @@ TARGET="all"
 while [ $# -gt 0 ]; do
     case "$1" in
         --target=*) TARGET="${1#*=}" ;;
-        --target)   shift; TARGET="$1" ;;
-        *) echo "Unknown option: $1 (use --target claude|cursor|opencode|all)" >&2; exit 1 ;;
+        --target)
+            shift
+            [ -n "${1:-}" ] || { echo "--target requires a value" >&2; exit 1; }
+            TARGET="$1"
+            ;;
+        -h|--help)
+            echo "Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|antigravity|all]"
+            exit 0
+            ;;
+        *) echo "Unknown option: $1 (use --target claude|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
     esac
     shift
 done
 
-case "$TARGET" in
-    claude|cursor|opencode|all) ;;
-    *) echo "Invalid --target '$TARGET' (use claude|cursor|opencode|all)" >&2; exit 1 ;;
-esac
+validate_target() {
+    local item
+    IFS=',' read -ra _targets <<< "$TARGET"
+    for item in "${_targets[@]}"; do
+        case "$item" in
+            claude|cursor|opencode|antigravity|all) ;;
+            *) echo "Invalid --target '$TARGET' (use claude|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
+        esac
+    done
+}
+validate_target
 
-has_target() { [ "$TARGET" = "all" ] || [[ "$TARGET" == *"$1"* ]]; }
+has_target() {
+    local needle="$1"
+    local item
+    IFS=',' read -ra _tlist <<< "$TARGET"
+    for item in "${_tlist[@]}"; do
+        if [ "$item" = "all" ] || [ "$item" = "$needle" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 # ----------------------------------------------------------------------
-# Shared detection core — one script, three output modes:
-#   (default)  JSON stdin  -> raw instruction block   (Claude Code hook)
-#   --json     JSON stdin  -> Cursor dialect {"additional_context": ...}
-#   --text     raw text    -> raw instruction block (opencode plugin)
+# Shared detection core — one script, four output modes:
+#   (default)     JSON stdin  -> raw instruction block   (Claude Code hook)
+#   --json        JSON stdin  -> Cursor dialect {"additional_context": ...}
+#   --text        raw text    -> raw instruction block   (opencode plugin)
+#   --antigravity JSON stdin  -> Antigravity PreInvocationHookResult JSON
 # ----------------------------------------------------------------------
 write_core_script() {
     local DEST="$1"
@@ -35,28 +61,42 @@ write_core_script() {
 #!/bin/bash
 # Grammar check + translation suggestion hook.
 # Disable temporarily by exporting GRAMMAR_CHECK_DISABLED=1.
-# Modes: (default) Claude hook | --json Cursor hook | --text raw prompt input
-
-[ "${GRAMMAR_CHECK_DISABLED}" = "1" ] && exit 0
+# Modes: (default) Claude hook | --json Cursor hook | --text raw prompt input | --antigravity PreInvocation JSON
 
 MODE="${1:-}"
+
+noop_exit() {
+    if [ "$MODE" = "--antigravity" ]; then
+        echo '{}'
+    fi
+    exit 0
+}
+
+[ "${GRAMMAR_CHECK_DISABLED}" = "1" ] && noop_exit
+
 INPUT=$(cat)
 
 PROMPT=""
-if [ "$MODE" != "--text" ] && command -v jq >/dev/null 2>&1; then
+if [ "$MODE" = "--antigravity" ]; then
+    command -v jq >/dev/null 2>&1 || noop_exit
+    INV_NUM=$(printf '%s' "$INPUT" | jq -r '.invocationNum // 0' 2>/dev/null || echo "0")
+    [ "$INV_NUM" != "0" ] && noop_exit
+    PROMPT=$(printf '%s' "$INPUT" | jq -r '.lastUserInput // .prompt // .user_input // .message // empty' 2>/dev/null)
+elif [ "$MODE" != "--text" ] && command -v jq >/dev/null 2>&1; then
     PROMPT=$(printf '%s' "$INPUT" | jq -r '.prompt // .user_input // .message // empty' 2>/dev/null)
 fi
-[ -z "$PROMPT" ] && PROMPT="$INPUT"
+[ -z "$PROMPT" ] && [ "$MODE" != "--antigravity" ] && PROMPT="$INPUT"
+[ -z "$PROMPT" ] && noop_exit
 
 # Trim leading/trailing whitespace
 TRIMMED=$(printf '%s' "$PROMPT" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 
 # Skip empty or very short prompts (e.g., "ok", "ya", "yes")
-[ ${#TRIMMED} -lt 10 ] && exit 0
+[ ${#TRIMMED} -lt 10 ] && noop_exit
 
 # Skip slash commands (/help, /model, /clear, etc.)
 case "$TRIMMED" in
-    /*) exit 0 ;;
+    /*) noop_exit ;;
 esac
 
 # English stopwords (high-signal function words; whole-word matching only)
@@ -65,7 +105,7 @@ ENGLISH_WORDS="the|is|are|was|were|have|has|had|will|would|can|could|should|do|d
 # Tokenize: lowercase, split on non-letters
 WORDS=$(printf '%s' "$PROMPT" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alpha:]' '\n' | grep -v '^$')
 TOTAL=$(printf '%s\n' "$WORDS" | grep -c '.')
-[ "$TOTAL" -eq 0 ] && exit 0
+[ "$TOTAL" -eq 0 ] && noop_exit
 
 ENG=$(printf '%s\n' "$WORDS" | grep -cE "^($ENGLISH_WORDS)\$")
 
@@ -86,7 +126,12 @@ The user's prompt above is written in a non-English language. First, answer the 
 This translation line must be the final line of the response, after all other content."
 fi
 
-if [ "$MODE" = "--json" ]; then
+if [ "$MODE" = "--antigravity" ]; then
+    jq -n --arg msg "$BLOCK" '{
+      injectSteps: [{systemMessage: {systemMessage: $msg}}],
+      terminationBehavior: ""
+    }'
+elif [ "$MODE" = "--json" ]; then
     # Cursor beforeSubmitPrompt dialect: top-level additional_context
     if command -v jq >/dev/null 2>&1; then
         printf '%s' "$BLOCK" | jq -Rs '{additional_context: .}'
@@ -239,12 +284,77 @@ PLUGIN_EOF
 }
 
 # ----------------------------------------------------------------------
+# Antigravity — standalone toggleable plugin
+# ----------------------------------------------------------------------
+install_antigravity() {
+    local PLUGIN_DIR="$HOME/.gemini/config/plugins/grammar-check"
+
+    echo "==> [antigravity] Installing plugin at $PLUGIN_DIR..."
+    mkdir -p "$PLUGIN_DIR/hooks"
+
+    cat > "$PLUGIN_DIR/plugin.json" << 'PLUGIN_EOF'
+{
+  "name": "grammar-check",
+  "displayName": "Grammar Check & Translation",
+  "version": "1.0.0",
+  "description": "PreInvocation hook that checks English prompt grammar and appends translations for non-English prompts.",
+  "suggestedPrompts": [
+    "Explain how this function works",
+    "Tolong jelaskan cara kerja fungsi ini",
+    "Review my pull request changes for edge cases"
+  ]
+}
+PLUGIN_EOF
+
+    write_core_script "$PLUGIN_DIR/hooks/grammar-check.sh"
+
+    cat > "$PLUGIN_DIR/hooks.json" << 'HOOKS_EOF'
+{
+  "grammar-check": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/grammar-check.sh --antigravity",
+        "timeout": 5
+      }
+    ]
+  }
+}
+HOOKS_EOF
+
+    # Clean up legacy grammar-check hook migrated out of ai-kit plugin so it does not fire twice.
+    local LEGACY_HOOKS="$HOME/.gemini/config/plugins/ai-kit/hooks.json"
+    local LEGACY_SCRIPT="$HOME/.gemini/config/plugins/ai-kit/hooks/grammar-check.sh"
+    if [ -f "$LEGACY_SCRIPT" ]; then
+        rm -f "$LEGACY_SCRIPT"
+        echo "    Removed legacy duplicate hook script: $LEGACY_SCRIPT"
+    fi
+    if [ -f "$LEGACY_HOOKS" ] && command -v jq >/dev/null 2>&1; then
+        if jq -e 'has("grammar-check")' "$LEGACY_HOOKS" >/dev/null 2>&1; then
+            local CLEANED
+            CLEANED=$(jq 'del(.["grammar-check"])' "$LEGACY_HOOKS")
+            if [ "$(printf '%s' "$CLEANED" | jq 'length')" = "0" ]; then
+                rm -f "$LEGACY_HOOKS"
+                echo "    Removed empty legacy hooks.json: $LEGACY_HOOKS"
+            else
+                printf '%s\n' "$CLEANED" > "$LEGACY_HOOKS"
+                echo "    Removed legacy grammar-check entry from $LEGACY_HOOKS"
+            fi
+        fi
+    fi
+    rmdir "$HOME/.gemini/config/plugins/ai-kit/hooks" 2>/dev/null || true
+
+    echo "    Done: $PLUGIN_DIR/{plugin.json,hooks.json,hooks/grammar-check.sh}"
+}
+
+# ----------------------------------------------------------------------
 echo "==> Installing grammar-check (target: $TARGET)"
 # ----------------------------------------------------------------------
 
-has_target claude   && install_claude
-has_target cursor   && install_cursor
-has_target opencode && install_opencode
+has_target claude      && install_claude
+has_target cursor      && install_cursor
+has_target opencode    && install_opencode
+has_target antigravity && install_antigravity
 
 cat <<'EOF_DONE'
 

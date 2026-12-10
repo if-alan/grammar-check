@@ -41,7 +41,7 @@ From the repository root:
 bash grammar-check/install-grammar-check.sh
 ```
 
-Add `--target claude|cursor|opencode|all` to limit installation (default `all`). On opencode it installs a `chat.message` plugin; on Cursor a `beforeSubmitPrompt` hook that injects context only (suggestion-line placement is best-effort).
+Add `--target claude|cursor|opencode|antigravity|all` to limit installation (default `all`). On opencode it installs a `chat.message` plugin; on Cursor a `beforeSubmitPrompt` hook that injects context only (suggestion-line placement is best-effort); on Antigravity it installs a `PreInvocation` plugin at `~/.gemini/config/plugins/grammar-check/`.
 
 ### Option 2 — Copy to a fresh machine
 
