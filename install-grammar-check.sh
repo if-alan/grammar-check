@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install grammar-check + translation hook for Claude Code, Cursor, opencode, and Antigravity.
-# Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|antigravity|all]
+# Usage: bash install-grammar-check.sh [--target claude|claude-desktop|cursor|opencode|antigravity|all]
 # Works on any Mac/Linux machine. Idempotent — safe to run multiple times.
 
 set -e
@@ -15,10 +15,10 @@ while [ $# -gt 0 ]; do
             TARGET="$1"
             ;;
         -h|--help)
-            echo "Usage: bash install-grammar-check.sh [--target claude|cursor|opencode|antigravity|all]"
+            echo "Usage: bash install-grammar-check.sh [--target claude|claude-desktop|cursor|opencode|antigravity|all]"
             exit 0
             ;;
-        *) echo "Unknown option: $1 (use --target claude|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
+        *) echo "Unknown option: $1 (use --target claude|claude-desktop|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
     esac
     shift
 done
@@ -28,8 +28,8 @@ validate_target() {
     IFS=',' read -ra _targets <<< "$TARGET"
     for item in "${_targets[@]}"; do
         case "$item" in
-            claude|cursor|opencode|antigravity|all) ;;
-            *) echo "Invalid --target '$TARGET' (use claude|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
+            claude|claude-desktop|cursor|opencode|antigravity|all) ;;
+            *) echo "Invalid --target '$TARGET' (use claude|claude-desktop|cursor|opencode|antigravity|all)" >&2; exit 1 ;;
         esac
     done
 }
@@ -355,6 +355,10 @@ has_target claude      && install_claude
 has_target cursor      && install_cursor
 has_target opencode    && install_opencode
 has_target antigravity && install_antigravity
+
+if has_target claude-desktop; then
+    echo "==> [claude-desktop] Not supported on Claude Desktop. grammar-check is a prompt hook. Nothing to upload."
+fi
 
 cat <<'EOF_DONE'
 
