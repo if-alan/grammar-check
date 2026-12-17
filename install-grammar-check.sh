@@ -45,7 +45,7 @@ write_core_script() {
 #!/bin/bash
 # Grammar check + translation suggestion hook.
 # Toggle from the Cursor prompt box (whole prompt must be exactly the command):
-#   grammar-check --disable | --enable | --status
+#   grammar-check --disable | --enable | --status   (the dashes are optional)
 # State file: ~/.cursor/grammar-check.disabled (exists = disabled, persists).
 # Env override: GRAMMAR_CHECK_DISABLED=1 also disables.
 
@@ -81,22 +81,24 @@ state_label() {
 
 # Toggle commands need jq to reply; without jq they fall through as normal prompts.
 if command -v jq >/dev/null 2>&1; then
-    CMD=$(printf '%s' "$TRIMMED" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ')
+    # Normalize case, spacing, a leading "/", and missing or auto-converted dashes.
+    CMD=$(printf '%s' "$TRIMMED" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' \
+        | sed -E 's#^/?grammar-check (--|-|—|–)?(enable|disable|status)$#grammar-check --\2#')
     case "$CMD" in
-        grammar-check\ --disable|/grammar-check\ --disable)
+        "grammar-check --disable")
             if mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null && { : > "$STATE_FILE"; } 2>/dev/null && [ -f "$STATE_FILE" ]; then
                 reply "Grammar check: OFF. Re-enable with: grammar-check --enable"
             fi
             reply "Grammar check: could not write $STATE_FILE. State unchanged: $(state_label)"
             ;;
-        grammar-check\ --enable|/grammar-check\ --enable)
+        "grammar-check --enable")
             rm -f "$STATE_FILE" 2>/dev/null
             if [ -f "$STATE_FILE" ]; then
                 reply "Grammar check: could not remove $STATE_FILE. State unchanged: $(state_label)"
             fi
             reply "Grammar check: $(state_label)"
             ;;
-        grammar-check\ --status|/grammar-check\ --status)
+        "grammar-check --status")
             reply "Grammar check: $(state_label)"
             ;;
     esac

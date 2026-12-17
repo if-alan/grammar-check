@@ -17,7 +17,7 @@ Every time you submit a prompt, the hook inspects the prompt and conditionally i
 
 ## Toggle On/Off
 
-Type one of these as the **entire prompt** in Cursor (case and extra spaces ignored; a leading `/` also works):
+Type one of these as the **entire prompt** in Cursor (case and extra spaces ignored; the `--` is optional, and a leading `/` also works):
 
 | Prompt | Effect |
 |---|---|
