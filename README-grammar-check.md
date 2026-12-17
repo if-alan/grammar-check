@@ -99,7 +99,12 @@ if [ "$RATIO" -ge 30 ]; then
 
 ## Uninstall
 
-Remove `~/.cursor/hooks/grammar-check.sh`, `~/.cursor/grammar-check.disabled` (if present) and its entry under `hooks.beforeSubmitPrompt` in `~/.cursor/hooks.json`, then restart Cursor.
+```bash
+bash install-grammar-check.sh --uninstall --dry-run   # preview
+bash install-grammar-check.sh --uninstall
+```
+
+This removes `~/.cursor/hooks/grammar-check.sh`, `~/.cursor/grammar-check.disabled` (if present), and the hook entry in `~/.cursor/hooks.json` (backed up first; needs `jq`). Restart Cursor afterwards.
 
 ## License
 
