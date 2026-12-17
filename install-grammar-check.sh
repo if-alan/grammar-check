@@ -44,9 +44,12 @@ write_core_script() {
     cat > "$DEST" << 'SCRIPT'
 #!/bin/bash
 # Grammar check + translation suggestion hook.
-# Disable temporarily by exporting GRAMMAR_CHECK_DISABLED=1.
+# Toggle from the Cursor prompt box (whole prompt must be exactly the command):
+#   grammar-check --disable | --enable | --status
+# State file: ~/.cursor/grammar-check.disabled (exists = disabled, persists).
+# Env override: GRAMMAR_CHECK_DISABLED=1 also disables.
 
-[ "${GRAMMAR_CHECK_DISABLED}" = "1" ] && exit 0
+STATE_FILE="$HOME/.cursor/grammar-check.disabled"
 
 INPUT=$(cat)
 
@@ -59,6 +62,49 @@ fi
 
 # Trim leading/trailing whitespace
 TRIMMED=$(printf '%s' "$PROMPT" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+
+# Block the prompt and show a message (Cursor: continue=false + user_message).
+reply() {
+    jq -n --arg m "$1" '{continue: false, user_message: $m}'
+    exit 0
+}
+
+state_label() {
+    if [ "${GRAMMAR_CHECK_DISABLED}" = "1" ]; then
+        echo "OFF (GRAMMAR_CHECK_DISABLED=1 is set in Cursor's environment)"
+    elif [ -f "$STATE_FILE" ]; then
+        echo "OFF"
+    else
+        echo "ON"
+    fi
+}
+
+# Toggle commands need jq to reply; without jq they fall through as normal prompts.
+if command -v jq >/dev/null 2>&1; then
+    CMD=$(printf '%s' "$TRIMMED" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ')
+    case "$CMD" in
+        grammar-check\ --disable|/grammar-check\ --disable)
+            if mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null && { : > "$STATE_FILE"; } 2>/dev/null && [ -f "$STATE_FILE" ]; then
+                reply "Grammar check: OFF. Re-enable with: grammar-check --enable"
+            fi
+            reply "Grammar check: could not write $STATE_FILE. State unchanged: $(state_label)"
+            ;;
+        grammar-check\ --enable|/grammar-check\ --enable)
+            rm -f "$STATE_FILE" 2>/dev/null
+            if [ -f "$STATE_FILE" ]; then
+                reply "Grammar check: could not remove $STATE_FILE. State unchanged: $(state_label)"
+            fi
+            reply "Grammar check: $(state_label)"
+            ;;
+        grammar-check\ --status|/grammar-check\ --status)
+            reply "Grammar check: $(state_label)"
+            ;;
+    esac
+fi
+
+# Off switches: env var (temporary) or state file (persistent toggle)
+[ "${GRAMMAR_CHECK_DISABLED}" = "1" ] && exit 0
+[ -f "$STATE_FILE" ] && exit 0
 
 # Skip empty or very short prompts (e.g., "ok", "ya", "yes")
 [ ${#TRIMMED} -lt 10 ] && exit 0
@@ -157,4 +203,8 @@ install_cursor
 
 echo ""
 echo "==> Done. Restart Cursor to apply."
-echo "Tip: temporarily disable with: export GRAMMAR_CHECK_DISABLED=1"
+if [ -f "$HOME/.cursor/grammar-check.disabled" ]; then
+    echo "Note: grammar-check is currently DISABLED (state kept). Enable with the prompt: grammar-check --enable"
+fi
+echo "Toggle from the Cursor prompt box: grammar-check --disable | --enable | --status"
+echo "Env override (launch Cursor from a terminal): export GRAMMAR_CHECK_DISABLED=1"
