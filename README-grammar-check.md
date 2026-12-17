@@ -1,6 +1,6 @@
 # Grammar Check & Translation Hook (Cursor)
 
-> **Scope:** the hook is installed **for Cursor only**. Claude Code, opencode and Antigravity already load `rules/RULES.md` (the "English proficiency support" rule), so running the installer for those targets **removes** any previously installed grammar-check hook. Trade-off: no automatic translation line for non-English prompts there. The rest of this document describes the hook's behavior; 
+> **Cursor only.** Other tools get English correction from `rules/RULES.md`.
 
 A prompt-submit hook that checks the grammar of your English prompts or appends an English translation of your non-English prompts.
 
@@ -11,7 +11,7 @@ Every time you submit a prompt, the hook inspects the prompt and conditionally i
 | Detected Language | Behavior |
 |---|---|
 | **English (≥30% stopwords)** | If your prompt has grammar mistakes, the AI appends a one-line `Grammar suggestion: …` (the corrected version of *your prompt*) at the very end of the response. If it's already correct, no note is added. |
-| **Non-English** | the AI answers in your original language, then appends `English translation of your prompt: …` — the English translation of *your prompt*, not the answer — on the final line. |
+| **Non-English** | The AI answers in your original language, then appends `English translation of your prompt: …` — the English translation of *your prompt*, not the answer — on the final line. |
 | **Slash commands** (`/model`, `/help`, …) | Skipped — no note added. |
 | **Very short prompts** (< 10 chars) | Skipped — no note added. |
 
@@ -25,25 +25,15 @@ Every time you submit a prompt, the hook inspects the prompt and conditionally i
 ## Requirements
 
 - **Cursor**, **bash**
-- **jq** *(recommended)* — parses the prompt JSON and updates `hooks.json` / `settings.json`. `brew install jq` or `sudo apt install jq`. Without it the installer prints manual steps instead of aborting.
+- **jq** *(recommended)* — parses the prompt JSON and updates `hooks.json`. `brew install jq` or `sudo apt install jq`. Without it the installer prints manual steps instead of aborting.
 
 ## Installation
 
 ```bash
-bash agent/grammar-check/install-grammar-check.sh                    # all targets
-bash agent/grammar-check/install-grammar-check.sh --target cursor    # install the Cursor hook
-bash agent/grammar-check/install-grammar-check.sh --target claude,opencode,antigravity   # remove legacy hooks
+bash agent/grammar-check/install-grammar-check.sh
 ```
 
-| Target | Action |
-|---|---|
-| `cursor` | Installs `~/.cursor/hooks/grammar-check.sh` and registers it under `hooks.beforeSubmitPrompt` in `~/.cursor/hooks.json` (context injection only; suggestion-line placement is best-effort). |
-| `claude` | Removes the `grammar-check.sh` hook from `~/.claude/settings.json` (backup: `settings.json.bak.grammar-check`) and deletes `~/.claude/scripts/grammar-check.sh`. Other hooks are kept. |
-| `opencode` | Removes `~/.config/opencode/plugins/grammar-check.js` and `scripts/grammar-check.sh`. |
-| `antigravity` | Removes `~/.gemini/config/plugins/grammar-check/` (and the legacy entry inside the `ai-kit` plugin). |
-| `claude-desktop` | Nothing (no hooks on Desktop). |
-
-The installer is **idempotent**. Removing hooks needs `jq` for `settings.json`; without it the installer prints the manual step. Restart the tool afterwards.
+The installer is **idempotent**. Suggestion-line placement is best-effort: Cursor can inject context but cannot force the last line. Restart Cursor afterwards.
 
 ## How It Works
 
@@ -83,7 +73,7 @@ if [ "$RATIO" -ge 30 ]; then
 | `WARNING: jq is not installed` in installer output | Install `jq` and re-run, or follow the manual snippet printed by the installer. |
 | Indonesian/non-English prompts wrongly tagged as English | Lower the stopword list overlap by raising the ratio threshold (see "Tuning"). |
 | All English prompts get translation note instead of grammar note | Threshold may be too high — lower the value. |
-| Want to verify the hook output manually | `echo '{"prompt":"hello world this is a test"}' \| bash ~/.cursor/hooks/grammar-check.sh --json` |
+| Want to verify the hook output manually | `echo '{"prompt":"hello world this is a test"}' \| bash ~/.cursor/hooks/grammar-check.sh` |
 
 ## Uninstall
 
