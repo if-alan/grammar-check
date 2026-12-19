@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install grammar-check + translation hook for Cursor.
-# Usage: bash install-grammar-check.sh [--target cursor|all] [--uninstall [--dry-run]]
+# Every other target prints "not applicable" and exits 0: none of them has a prompt-submit hook.
+# Usage: bash install-grammar-check.sh [--target claude|claude-desktop|cursor|opencode|antigravity|codex|gemini|gemini-app|all] [--uninstall [--dry-run]]
 # Works on any Mac/Linux machine. Idempotent — safe to run multiple times.
 
 set -e
@@ -19,10 +20,10 @@ while [ $# -gt 0 ]; do
         --uninstall) UNINSTALL=true ;;
         --dry-run) DRY_RUN=true ;;
         -h|--help)
-            echo "Usage: bash install-grammar-check.sh [--target cursor|all] [--uninstall [--dry-run]]"
+            echo "Usage: bash install-grammar-check.sh [--target claude|claude-desktop|cursor|opencode|antigravity|codex|gemini|gemini-app|all] [--uninstall [--dry-run]]"
             exit 0
             ;;
-        *) echo "Unknown option: $1 (use --target cursor|all)" >&2; exit 1 ;;
+        *) echo "Unknown option: $1 (use --target claude|claude-desktop|cursor|opencode|antigravity|codex|gemini|gemini-app|all)" >&2; exit 1 ;;
     esac
     shift
 done
@@ -37,12 +38,24 @@ validate_target() {
     IFS=',' read -ra _targets <<< "$TARGET"
     for item in "${_targets[@]}"; do
         case "$item" in
-            cursor|all) ;;
-            *) echo "Invalid --target '$TARGET' (use cursor|all)" >&2; exit 1 ;;
+            claude|claude-desktop|cursor|opencode|antigravity|codex|gemini|gemini-app|all) ;;
+            *) echo "Invalid --target '$TARGET' (use claude|claude-desktop|cursor|opencode|antigravity|codex|gemini|gemini-app|all)" >&2; exit 1 ;;
         esac
     done
 }
 validate_target
+
+has_target() {
+    local needle="$1"
+    local item
+    IFS=',' read -ra _tlist <<< "$TARGET"
+    for item in "${_tlist[@]}"; do
+        if [ "$item" = "all" ] || [ "$item" = "$needle" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 UNINSTALL_NAME="grammar-check"
 # Tool folders that keep a shared ~/.agents/skills link alive.
@@ -55,6 +68,7 @@ UNINSTALL_HOOKS=(
 # The on/off state file is written by the hook, not by this installer.
 uninstall_extra() {
     local state="$HOME/.cursor/grammar-check.disabled"
+    if ! has_target cursor; then return 0; fi
     if ! uninstall_gone "$state"; then uninstall_remove "$state"; fi
 }
 
@@ -470,12 +484,24 @@ install_cursor() {
     echo "suggestion to be the literal last line of the reply. Behavior is best-effort."
 }
 
-install_cursor
+echo "==> Installing grammar-check (target: $TARGET)"
+IFS=',' read -ra _targets <<< "$TARGET"
+for item in "${_targets[@]}"; do
+    case "$item" in
+        cursor|all) ;;
+        *) echo "    not applicable: $item (grammar-check is a Cursor prompt-submit hook; $item has no hook. English correction comes from rules/RULES.md)" ;;
+    esac
+done
 
-echo ""
-echo "==> Done. Restart Cursor to apply."
-if [ -f "$HOME/.cursor/grammar-check.disabled" ]; then
-    echo "Note: grammar-check is currently DISABLED (state kept). Enable with the prompt: grammar-check --enable"
+if has_target cursor; then
+    install_cursor
+    echo ""
+    echo "==> Done. Restart Cursor to apply."
+    if [ -f "$HOME/.cursor/grammar-check.disabled" ]; then
+        echo "Note: grammar-check is currently DISABLED (state kept). Enable with the prompt: grammar-check --enable"
+    fi
+    echo "Toggle from the Cursor prompt box: grammar-check --disable | --enable | --status"
+    echo "Env override (launch Cursor from a terminal): export GRAMMAR_CHECK_DISABLED=1"
+else
+    echo "==> Nothing installed: no Cursor target selected."
 fi
-echo "Toggle from the Cursor prompt box: grammar-check --disable | --enable | --status"
-echo "Env override (launch Cursor from a terminal): export GRAMMAR_CHECK_DISABLED=1"
