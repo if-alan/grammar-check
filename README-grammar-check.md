@@ -47,7 +47,7 @@ Scope: this only turns off the hook. English correction from `rules/RULES.md` (i
 ## Installation
 
 ```bash
-bash agent/grammar-check/install-grammar-check.sh
+bash grammar-check/install-grammar-check.sh
 ```
 
 The installer is **idempotent**. Suggestion-line placement is best-effort: Cursor can inject context but cannot force the last line. Restart Cursor afterwards.
